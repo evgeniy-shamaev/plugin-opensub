@@ -51,6 +51,11 @@ event.on("iina.window-loaded", () => {
   };
 
   rpc.$setJWT = (username, token) => {
+    if (!token) {
+      preferences.set("username", "");
+      preferences.sync();
+      return true;
+    }
     if (!keychainAvailable) {
       console.log("setJWT: keychain not available");
       return;
@@ -89,7 +94,7 @@ event.on("iina.window-loaded", () => {
 
   rpc.$downloadFile = async (items) => {
     for (const { link, file_name } of items) {
-      console.log(`downloadFile: ${link}, ${file_name}`);
+      console.log(`Downloading subtitle file: ${file_name}`);
       const dest = `@tmp/${file_name}`;
       await http.download(link, dest);
       core.subtitle.loadTrack(utils.resolvePath(dest));
@@ -116,12 +121,12 @@ function postCachedJWT() {
 function getCachedJWT() {
   if (!keychainAvailable) {
     console.log("getJWT: keychain not available");
-    return;
+    return {};
   }
   const username = preferences.get("username");
   if (!username) {
     console.log("getJWT: no username");
-    return;
+    return {};
   }
   console.log(`getJWT: ${username}`);
   const jwt = utils.keychainRead("opensubtitles", username) ?? null;

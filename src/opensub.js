@@ -51,7 +51,7 @@ export class API {
         def,
         reqParams,
       );
-      console.log(method, path, body, headers);
+      console.log(method, path);
       if (jwt && def.opts?.auth) {
         console.log("Using JWT for request");
         headers.Authorization = `Bearer ${jwt}`;
@@ -63,6 +63,7 @@ export class API {
           params,
           headers,
           data: body,
+          timeout: 20000,
         });
         if (res.status !== 200) {
           throw new RequestError(`Request failed with status ${res.status}`);
@@ -72,9 +73,9 @@ export class API {
         if (error.response) {
           // The request was made and the server responded with a status code
           // that falls out of the range of 2xx
-          console.log(`Error requesting ${def.url}`, error.response);
+          console.log(`Error requesting ${def.url}: ${error.response.status}`);
           iina.postMessage("error", `Error requesting ${def.url}`);
-          iina.postMessage("error", error.response);
+          iina.postMessage("error", error.response.data?.message || "Request failed");
           const status = error.response.status;
           if (status === 401) {
             const message =
@@ -94,7 +95,7 @@ export class API {
             "error",
             `Error requesting ${def.url}: no response received`,
           );
-          iina.postMessage("error", error.request);
+          
           throw new RequestError("No response received");
         } else {
           // Something happened in setting up the request that triggered an Error
@@ -147,8 +148,7 @@ export class Client {
 
     console.log("Client created");
 
-    this.rpc.$getJWT().then(({ jwt, username }) => {
-      console.log("Received JWT", jwt, username);
+    this.rpc.$getJWT().then(({ jwt, username } = {}) => {
       if (typeof jwt === "string" && jwt.length > 0) {
         this.#jwtToken = jwt;
         this.username = username;
@@ -171,10 +171,10 @@ export class Client {
       const res = await this.#req(() =>
         this.api.user.login({ username, password }),
       );
-      console.log(res);
+
       // Save JWT globally. Don't care whether success or not, code in the plugin instance will handle it.
       const token = res.data.token;
-      const success = this.rpc.$setJWT(username, token);
+      const success = await this.rpc.$setJWT(username, token);
       this.#jwtToken = token;
       this.username = username;
       res.data.jwtSaved = success;
@@ -189,14 +189,18 @@ export class Client {
         await new Promise((resolve) => setTimeout(resolve, 1000));
         return this.login(username, password);
       }
+      throw error;
     }
   }
 
   async logout() {
-    const res = await this.#req(() => this.api.user.logout({}, this.#jwtToken));
-    this.#jwtToken = null;
-    const success = this.rpc.$setJWT(this.username, null);
-    return res;
+    try {
+      if (this.loggedIn) await this.#req(() => this.api.user.logout({}, this.#jwtToken));
+    } finally {
+      this.#jwtToken = null;
+      this.username = null;
+      await this.rpc.$setJWT(null, null);
+    }
   }
 
   async getUserInfo() {
@@ -222,10 +226,14 @@ export class Client {
   async download(idList) {
     const resData = await Promise.all(
       idList.map(async (id) => {
-        const res = await this.#req(() =>
-          this.api.download({ file_id: id }, this.#jwtToken),
-        );
-        console.log(res.data);
+        let res;
+        try {
+          res = await this.#req(() => this.api.download({ file_id: id }, this.#jwtToken));
+        } catch (error) {
+          if (![401, 406].includes(error.code) || !/invalid token/i.test(error.message)) throw error;
+          iina.postMessage("auth-expired", "Session expired. Retrying download without an account.");
+          res = await this.#req(() => this.api.download({ file_id: id }, null));
+        }
         return res.data;
       }),
     );
@@ -245,9 +253,11 @@ export class Client {
     try {
       return await fn();
     } catch (error) {
-      if (error instanceof ResponseError && error.code === 401) {
+      if (error instanceof ResponseError && [401, 406].includes(error.code) && /invalid token/i.test(error.message)) {
         console.log("Invalid JWT token, clearing it");
         this.#jwtToken = null;
+        this.username = null;
+        await this.rpc.$setJWT(null, null);
       }
       throw error;
     }
