@@ -517,7 +517,15 @@ export default {
     },
     async showUserPopup() {
       if (!this.userInfoAvailable) {
-        await this.getUserInfo();
+        try {
+          await this.getUserInfo();
+        } catch (error) {
+          this.log(`Account unavailable: ${error.message}`, "error");
+          this.userInfo = null;
+          this.userPopupShown = false;
+          this.login();
+          return;
+        }
       }
       this.userPopupShown = !this.userPopupShown;
     },
@@ -525,7 +533,7 @@ export default {
       this.log(`Login status: ${client.loggedIn}`);
       if (client.loggedIn) {
         const info = await client.getUserInfo();
-        this.userInfo = { ...info.data, username: client.username };
+        this.userInfo = { ...info, username: client.username };
         this.log(`Logged in as ${client.username}`);
       }
     },
@@ -565,7 +573,7 @@ export default {
           this.loginUsername,
           this.loginPassword,
         );
-        console.log(resData);
+  
         const { user } = resData;
         this.userInfo = { ...user, username: this.loginUsername };
         this.loginPassword = "";
@@ -593,16 +601,26 @@ export default {
         return;
       }
       rpc.$sendOSD("Downloading…");
-      const res = await client.download(fidList);
-      this.log(
-        `Downloaded ${item.attributes.release} (${fidList.length} files)`,
-      );
-      console.log("Download", res);
-      const { requests, remaining, message } = res;
-      this.quotaInfo = { requests, remaining, message };
-      this.userInfo.downloads_count = requests;
-      this.userInfo.remaining_downloads = remaining;
-      this.userInfo.reset_time = message;
+      try {
+        const res = await client.download(fidList);
+        this.log(`Downloaded ${item.attributes.release} (${fidList.length} files)`);
+        rpc.$sendOSD("Subtitles downloaded");
+        const { requests, remaining, message } = res;
+        this.quotaInfo = { requests, remaining, message };
+        if (client.loggedIn && this.userInfo) {
+          this.userInfo.downloads_count = requests;
+          this.userInfo.remaining_downloads = remaining;
+          this.userInfo.reset_time = message;
+        } else {
+          this.userInfo = null;
+          this.userPopupShown = false;
+        }
+      } catch (error) {
+        const message = `Subtitle download failed: ${error.message}`;
+        this.log(message, "error");
+        rpc.$sendOSD(message);
+        if (!client.loggedIn) this.userInfo = null;
+      }
     },
     showModal(type, title) {
       this.modalType = type;
